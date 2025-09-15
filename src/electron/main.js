@@ -3,6 +3,7 @@ if (require('electron-squirrel-startup')) {
 }
 
 const { app, BrowserWindow, shell, ipcMain } = require('electron');
+const path = require('node:path');
 const { createWindow, updateGlobalShortcuts } = require('./utils/window');
 const { setupGeminiIpcHandlers, stopMacOSAudioCapture, sendToRenderer } = require('./utils/gemini');
 const { initializeRandomProcessNames } = require('./utils/processRandomizer');
@@ -11,18 +12,33 @@ const { getLocalConfig, writeConfig } = require('./config');
 
 const geminiSessionRef = { current: null };
 let mainWindow = null;
-
-// Initialize random process names for stealth
-const randomNames = initializeRandomProcessNames();
+let randomNames = null; // Store random names globally
 
 function createMainWindow() {
+    // Get config to check stealth level
+    const config = getLocalConfig();
+    const isUltraStealth = config.stealthLevel === 'ultra';
+
+    // Only initialize random process names for ultra stealth
+    if (isUltraStealth) {
+        randomNames = initializeRandomProcessNames();
+    } else {
+        randomNames = null;
+    }
+    
     mainWindow = createWindow(sendToRenderer, geminiSessionRef, randomNames);
     return mainWindow;
 }
 
 app.whenReady().then(async () => {
-    // Apply anti-analysis measures with random delay
-    await applyAntiAnalysisMeasures();
+    // Get config to check stealth level
+    const config = getLocalConfig();
+    const isUltraStealth = config.stealthLevel === 'ultra';
+
+    // Only apply anti-analysis measures if ultra stealth mode is enabled
+    if (isUltraStealth) {
+        await applyAntiAnalysisMeasures();
+    }
 
     createMainWindow();
     setupGeminiIpcHandlers(geminiSessionRef);
@@ -134,11 +150,20 @@ function setupGeneralIpcHandlers() {
     ipcMain.handle('update-content-protection', async (event, contentProtection) => {
         try {
             if (mainWindow) {
+                // Get config to check stealth level
+                const config = getLocalConfig();
+                const enableContentProtection = config.stealthLevel !== 'visible'; // true for 'balanced' and 'ultra', false for 'visible'
 
-                // Get content protection setting from localStorage via cheddar
-                const contentProtection = await mainWindow.webContents.executeJavaScript('cheddar.getContentProtection()');
-                mainWindow.setContentProtection(contentProtection);
-                console.log('Content protection updated:', contentProtection);
+                if (enableContentProtection) {
+                    // Get content protection setting from localStorage via cheddar
+                    const contentProtection = await mainWindow.webContents.executeJavaScript('cheddar.getContentProtection()');
+                    mainWindow.setContentProtection(contentProtection);
+                    console.log('Content protection updated:', contentProtection);
+                } else {
+                    // Disable content protection for 'no' stealth level
+                    mainWindow.setContentProtection(false);
+                    console.log('Content protection disabled (stealth level: no)');
+                }
             }
             return { success: true };
         } catch (error) {
@@ -147,12 +172,48 @@ function setupGeneralIpcHandlers() {
         }
     });
 
-    ipcMain.handle('get-random-display-name', async event => {
+        ipcMain.handle('get-random-display-name', async event => {
         try {
             return randomNames ? randomNames.displayName : 'System Monitor';
         } catch (error) {
             console.error('Error getting random display name:', error);
             return 'System Monitor';
+        }
+    });
+
+    ipcMain.handle('change-page-to', async (event, pageName) => {
+        console.log('Received change-page-to request for:', pageName);
+        try {
+            const pageMap = {
+                'home': 'home.html',
+                'main': 'home.html',
+                'onboarding': 'onboarding.html',
+                'settings': 'settings.html',
+                'customize': 'settings.html',
+                'live': 'live.html',
+                'assistant': 'live.html',
+                'history': 'history.html',
+                'advanced': 'advanced.html',
+                'help': 'help.html'
+            };
+
+            const htmlFile = pageMap[pageName];
+            if (!htmlFile) {
+                throw new Error(`Unknown page: ${pageName}`);
+            }
+
+            if (mainWindow) {
+                const pagePath = path.join(__dirname, '../web/pages', htmlFile);
+                console.log('Loading page:', pagePath);
+                await mainWindow.loadFile(pagePath);
+                console.log('Page loaded successfully');
+                return { success: true };
+            } else {
+                throw new Error('Main window not available');
+            }
+        } catch (error) {
+            console.error('Error changing page:', error);
+            return { success: false, error: error.message };
         }
     });
 }
